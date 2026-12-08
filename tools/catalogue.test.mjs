@@ -2,7 +2,7 @@
 // order, an entry a viewer would read otherwise refused, and packages downloaded and checked as an
 // install would check them, once each.
 
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -73,10 +73,29 @@ const glint = zip([{ path: "geometryview-extension.json",
 const named = zip([{ path: "geometryview-extension.json",
                      text: manifest("com.example.named", "1.0.0", { outside: { any: { command: "glint" } } }) }]);
 
+const other = zip([{ path: "geometryview-extension.json",
+                     text: manifest("com.example.other", "1.0.0", { publisher: "Someone Else",
+                                    outside: { "darwin-arm64": { command: "bin/glint", start: "asked" } } }) },
+                   { path: "bin/glint", text: "#!/bin/sh\n", mode: 0o100755 }]);
+
+// A publisher's key, and another's.
+const keyPair = () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  return { key: publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64"),
+           sign: (bytes) => Buffer.from(sign(null, bytes, privateKey).toString("base64")) };
+};
+const mine = keyPair();
+const theirs = keyPair();
+
 const asked = [];
+const files = { "/glint.zip": glint, "/named.zip": named, "/other.zip": other };
+for (const [path, bytes] of Object.entries(files)) {
+  files[`${path}.sig`] = mine.sign(bytes);
+  files[`${path}.theirs.sig`] = theirs.sign(bytes);
+}
 const server = createServer((request, response) => {
   asked.push(request.url);
-  const body = { "/glint.zip": glint, "/named.zip": named }[request.url];
+  const body = files[request.url];
   response.writeHead(body ? 200 : 404, { "content-length": body?.length ?? 0 });
   response.end(body);
 });
@@ -88,10 +107,14 @@ after(() => {
   for (const folder of folders) rmSync(folder, { recursive: true, force: true });
 });
 
-const entry = (id, file, bytes, { name = "Glint", sha256 = createHash("sha256").update(bytes).digest("hex"), version = "1.0.0" } = {}) => ({
-  id, name, publisher: "Someone", description: "Checks a design.", keywords: ["lint"],
+const entry = (id, file, bytes, { name = "Glint", sha256 = createHash("sha256").update(bytes).digest("hex"), version = "1.0.0",
+                                 publisher = "Someone", signer = mine } = {}) => ({
+  id, name, publisher, description: "Checks a design.", keywords: ["lint"],
   versions: [{ version, engines: { geometryview: ">=0.12.0" }, permissions: { network: [] },
-               packages: { "darwin-arm64": { url: `${base}/${file}`, size: bytes.length, sha256 } } }],
+               packages: { "darwin-arm64": {
+                 url: `${base}/${file}`, size: bytes.length, sha256,
+                 ...(signer ? { signature: { url: `${base}/${file}${signer === mine ? "" : ".theirs"}.sig`, publisherKey: signer.key } } : {}),
+               } } }],
 });
 
 // A catalogue repository of the entries given, beside this one's own.
@@ -148,7 +171,7 @@ test("each package new to the catalogue is downloaded and checked as an install 
   // New: downloaded and checked.
   asked.length = 0;
   assert.deepEqual(await check(catalogue([good])), []);
-  assert.deepEqual(asked, ["/glint.zip"]);
+  assert.deepEqual(asked, ["/glint.zip", "/glint.zip.sig"]);
   // Listed already, as it is: not downloaded again, unless every package is asked for.
   const listed = build(catalogue([good])).json;
   asked.length = 0;
@@ -170,4 +193,32 @@ test("each package new to the catalogue is downloaded and checked as an install 
   const changed = { ...good, versions: [{ ...good.versions[0], engines: { geometryview: ">=0.13.0" } }] };
   assert.match((await check(catalogue([changed], { listed }))).join("\n"),
                /com\.example\.glint 1\.0\.0 changed since it was listed: .* list a new one/);
+});
+
+test("everyone else's entry is signed, by one key it keeps, under a name and an id that aren't GeometryView's own", async () => {
+  const unsigned = entry("com.example.unsigned", "glint.zip", glint, { signer: null });
+  const two = entry("com.example.two", "glint.zip", glint);
+  two.versions.unshift({ ...entry("com.example.two", "glint.zip", glint, { version: "1.1.0", signer: theirs }).versions[0] });
+  const posing = entry("com.example.posing", "glint.zip", glint, { publisher: "Geometry View" });
+  const squatting = entry("com.aalok.geometryview.lint", "glint.zip", glint);
+  const { entries, problems } = build(catalogue([unsigned, two, posing, squatting]));
+  assert.deepEqual(entries.map((e) => e.id), ["com.aalok.geometryview.styles", "com.aalok.geometryview.simulation"]);
+  const said = problems.join("\n");
+  assert.match(said, /entries\/com\.example\.unsigned\.json: 1\.0\.0 \(darwin-arm64\) isn't signed/);
+  assert.match(said, /entries\/com\.example\.two\.json: its packages are signed by 2 keys, not one/);
+  assert.match(said, /entries\/com\.example\.posing\.json: the publisher GeometryView is GeometryView's own/);
+  assert.match(said, /entries\/com\.aalok\.geometryview\.lint\.json: ids beginning com\.aalok\.geometryview\. are GeometryView's own/);
+
+  // A new version signed by another key than the listed ones.
+  const good = entry("com.example.glint", "glint.zip", glint);
+  const listed = build(catalogue([good])).json;
+  // Its earlier versions taken out, and a new one signed by another key.
+  const rekeyed = entry("com.example.glint", "glint.zip", glint, { version: "1.1.0", signer: theirs });
+  const keyed = await check(catalogue([rekeyed], { listed }));
+  assert.ok(keyed.some((p) => /com\.example\.glint is signed by another key than its listed versions/.test(p)), keyed.join("\n"));
+
+  // A manifest whose publisher isn't the entry's: viewers from 0.14 refuse it themselves, in their
+  // own words, before this tool's own check is reached.
+  const wrong = await check(catalogue([entry("com.example.other", "other.zip", other)]));
+  assert.match(wrong.join("\n"), /com\.example\.other 1\.0\.0 \(darwin-arm64\): (its manifest's publisher is "Someone Else", not the entry's "Someone"|The package's publisher is Someone Else; its catalogue says Someone\.)/);
 });

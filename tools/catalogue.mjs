@@ -24,6 +24,9 @@ const { checkPackage } = await import(new URL("install.js", api));
 
 // GeometryView's own examples come first, in this order; everyone else's after them, by name.
 const kOwn = ["com.aalok.geometryview.styles", "com.aalok.geometryview.simulation"];
+// Ids and a publisher's name only GeometryView's own may have.
+const kOwnIds = "com.aalok.geometryview.";
+const isGeometryView = (name) => name.replace(/[\s._-]+/g, "").toLowerCase() === "geometryview";
 const kHead = { schema: "geometryview.catalogue/1", name: "GeometryView", owner: "GeometryView",
                 homepage: "https://geometryview.github.io/extensions/" };
 
@@ -55,6 +58,7 @@ export function build(at = root) {
     const wrong = read.problems.map((p) => `entries/${file}: ${p}`);
     if (wrong.length === 0 && read.catalogue?.extensions.length !== 1) wrong.push(`entries/${file}: a viewer leaves it out.`);
     if (wrong.length === 0) wrong.push(...differences(entry, read.catalogue.extensions[0], `entries/${file}`));
+    if (wrong.length === 0) wrong.push(...others(entry, `entries/${file}`));
     if (wrong.length > 0) {
       problems.push(...wrong);
       continue;
@@ -91,20 +95,49 @@ function differences(given, read, where) {
   return out;
 }
 
+// What everyone else's entry must be: not named as GeometryView's own, and every package signed, by
+// one key, so that an update can be held to the key its first version was installed with.
+function others(entry, where) {
+  if (kOwn.includes(entry.id)) return [];
+  const out = [];
+  if (entry.id.startsWith(kOwnIds)) out.push(`${where}: ids beginning ${kOwnIds} are GeometryView's own.`);
+  if (isGeometryView(entry.publisher)) out.push(`${where}: the publisher GeometryView is GeometryView's own.`);
+  const keys = new Set();
+  for (const version of entry.versions) {
+    for (const [platform, zip] of Object.entries(version.packages)) {
+      if (zip.signature) keys.add(zip.signature.publisherKey);
+      else out.push(`${where}: ${version.version} (${platform}) isn't signed: every package listed here is signed.`);
+    }
+  }
+  if (keys.size > 1) out.push(`${where}: its packages are signed by ${keys.size} keys, not one.`);
+  return out;
+}
+
 /// Everything wrong with the catalogue entries/ makes: its entries as a viewer reads them; any
 /// version already in catalogue.json that changed; and each package new to it (or with `all`,
 /// every one), downloaded and checked as an install would check it.
 export async function check(at = root, { all = false, fetch = globalThis.fetch } = {}) {
   const { entries, problems } = build(at);
   const listed = new Map();
+  const listedKeys = new Map();
   const file = join(at, "catalogue.json");
   if (existsSync(file)) {
     for (const entry of JSON.parse(readFileSync(file, "utf8")).extensions ?? []) {
-      for (const version of entry.versions ?? []) listed.set(`${entry.id} ${version.version}`, JSON.stringify(version));
+      for (const version of entry.versions ?? []) {
+        listed.set(`${entry.id} ${version.version}`, JSON.stringify(version));
+        for (const zip of Object.values(version.packages ?? {})) {
+          if (zip?.signature?.publisherKey) listedKeys.set(entry.id, zip.signature.publisherKey);
+        }
+      }
     }
   }
   const fresh = [];
   for (const entry of entries) {
+    const key = entry.versions.flatMap((v) => Object.values(v.packages)).find((z) => z.signature)?.signature.publisherKey;
+    if (listedKeys.has(entry.id) && key !== listedKeys.get(entry.id)) {
+      problems.push(`${entry.id} is signed by another key than its listed versions: those installed refuse its ` +
+                    "updates. A new key takes a new id.");
+    }
     for (const version of entry.versions) {
       const was = listed.get(`${entry.id} ${version.version}`);
       if (was !== undefined && was !== JSON.stringify(version)) {
@@ -120,8 +153,8 @@ export async function check(at = root, { all = false, fetch = globalThis.fetch }
 }
 
 // Downloads each version's every package and checks it as an install would: its size, its
-// SHA-256, its signature if it has one, and its manifest, which must be the entry's id and version
-// and may run only a file it holds, or node.
+// SHA-256, its signature if it has one, and its manifest, which must be the entry's id, version and
+// publisher, and may run only a file it holds, or node.
 async function checkPackages(versions, { fetch }) {
   const problems = [];
   const fetchBytes = async (url, most) => {
@@ -135,8 +168,12 @@ async function checkPackages(versions, { fetch }) {
   for (const { entry, version } of versions) {
     for (const [platform, zip] of Object.entries(version.packages)) {
       try {
-        await checkPackage({ entry, pick: { ...version, zip, platform }, catalogue: kHead.homepage, fetchBytes, inflate,
-                             version: null });
+        const { manifest } = await checkPackage({ entry, pick: { ...version, zip, platform }, catalogue: kHead.homepage,
+                                                  fetchBytes, inflate, version: null });
+        if (manifest.publisher !== entry.publisher) {
+          throw new Error(`its manifest's publisher is ${JSON.stringify(manifest.publisher)}, not the entry's ` +
+                          `${JSON.stringify(entry.publisher)}.`);
+        }
       } catch (error) {
         problems.push(`${entry.id} ${version.version} (${platform}): ${error.message}`);
       }
