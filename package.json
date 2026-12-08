@@ -1,0 +1,15 @@
+{
+  "name": "geometryview-catalogue",
+  "private": true,
+  "description": "GeometryView's catalogue of extensions: what every GeometryView viewer lists.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node tools/catalogue.mjs",
+    "check": "node tools/catalogue.mjs --check",
+    "test": "node --test tools/*.test.mjs"
+  },
+  "devDependencies": {
+    "geometryview": ">=0.13.0"
+  }
+}

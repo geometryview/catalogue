@@ -1,0 +1,65 @@
+# Checks each pull request's entries as every GeometryView viewer reads them, and downloads each
+# package new to the catalogue to check it as an install would. On main, makes catalogue.json from
+# entries/ and commits it, where viewers read it. Every Monday, downloads every package listed, so
+# one that has gone or changed is found.
+name: Catalogue
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: GeometryView's own checks, as its viewers run them
+        run: npm install --no-audit --no-fund
+      - run: npm test
+      - name: Each entry, and each package new to the catalogue
+        if: github.event_name != 'schedule'
+        run: node tools/catalogue.mjs --check
+      - name: Every package listed
+        if: github.event_name == 'schedule'
+        run: node tools/catalogue.mjs --check --all
+
+  publish:
+    needs: check
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      # main as it is now, with whatever was published while this waited its turn.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - name: Make catalogue.json from entries/
+        run: node tools/catalogue.mjs
+      - name: Commit it, if it changed
+        run: |
+          if git diff --quiet -- catalogue.json; then
+            echo "catalogue.json is in step with entries/."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Publish the catalogue" -- catalogue.json
+          git push

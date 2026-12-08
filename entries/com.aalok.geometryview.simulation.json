@@ -1,0 +1,47 @@
+{
+  "id": "com.aalok.geometryview.simulation",
+  "name": "Simulation viewer",
+  "publisher": "GeometryView",
+  "description": "Heat spreading over a plate under the model, played, stepped and recoloured from its own panel: an example of a simulation viewer built as an extension.",
+  "keywords": [
+    "simulation",
+    "colour map",
+    "heat",
+    "example"
+  ],
+  "homepage": "https://github.com/atharvaaalok/geometryview/tree/main/Docs/api/examples/extensions/simulation",
+  "versions": [
+    {
+      "version": "1.0.1",
+      "engines": {
+        "geometryview": ">=0.11.0"
+      },
+      "permissions": {
+        "network": []
+      },
+      "packages": {
+        "any": {
+          "url": "https://raw.githubusercontent.com/atharvaaalok/geometryview/main/catalogue/com.aalok.geometryview.simulation-1.0.1.zip",
+          "size": 12305,
+          "sha256": "f37b84115f9c732c38d221d998ac6e848efab42e176a08181bdaf0bcb40b97dd"
+        }
+      }
+    },
+    {
+      "version": "1.0.0",
+      "engines": {
+        "geometryview": ">=0.10.1"
+      },
+      "permissions": {
+        "network": []
+      },
+      "packages": {
+        "any": {
+          "url": "https://raw.githubusercontent.com/atharvaaalok/geometryview/main/catalogue/com.aalok.geometryview.simulation-1.0.0.zip",
+          "size": 12305,
+          "sha256": "7d2597de54b6bf68233af18cdf28e8f71cb6728c9d26317cf1fe08ae35e1e865"
+        }
+      }
+    }
+  ]
+}
